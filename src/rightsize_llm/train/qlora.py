@@ -1,0 +1,294 @@
+"""Unsloth / HuggingFace QLoRA SFT, DPO, and GGUF export primitives."""
+from __future__ import annotations
+
+import gc
+import inspect
+import os
+from pathlib import Path
+import tempfile
+import time
+from typing import Any
+
+from rightsize_llm.config import TrainingConfig
+from rightsize_llm.models.registry import ModelSpec
+
+
+def _release_torch_vram(*objs: Any) -> None:
+    """Explicitly release PyTorch/Unsloth CUDA allocations so Ollama can reclaim VRAM."""
+    del objs
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            torch.cuda.ipc_collect()
+    except Exception:
+        pass
+
+
+def mask_to_final_response_only(
+    input_ids: list[int],
+    labels: list[int],
+    response_token_ids: list[int],
+) -> list[int]:
+    """Mask all tokens before the last assistant response header to -100.
+
+    Prevents multi-turn or poisoned prior assistant turns from contributing to SFT loss.
+    """
+    if not response_token_ids or len(input_ids) != len(labels):
+        return list(labels)
+    pat_len = len(response_token_ids)
+    last_pos = -1
+    for i in range(len(input_ids) - pat_len, -1, -1):
+        if input_ids[i : i + pat_len] == response_token_ids:
+            last_pos = i + pat_len
+            break
+    if last_pos < 0:
+        return list(labels)
+    out = list(labels)
+    for i in range(last_pos):
+        out[i] = -100
+    return out
+
+
+def load_trainable_model(model_spec: ModelSpec, train_cfg: TrainingConfig, adapter_dir: str | None = None):
+    """Load a 4-bit QLoRA-ready model via Unsloth (handles both text-only and vision-capable models)."""
+    if model_spec.family == "gemma4":
+        os.environ.setdefault("UNSLOTH_COMPILE_DISABLE", "1")
+        os.environ.setdefault("TORCH_COMPILE_DISABLE", "1")
+
+    if model_spec.use_vision_model:
+        from unsloth import FastVisionModel as LoaderCls
+    else:
+        from unsloth import FastLanguageModel as LoaderCls
+
+    target = adapter_dir or model_spec.hf_repo
+    hf_token = os.environ.get(train_cfg.hf_token_env) or os.environ.get("HF_TOKEN") or None
+    load_kwargs: dict[str, Any] = {
+        "model_name": target,
+        "max_seq_length": train_cfg.max_seq_length,
+        "load_in_4bit": train_cfg.load_in_4bit,
+    }
+    if hf_token:
+        load_kwargs["token"] = hf_token
+    hf_home = os.environ.get("HF_HOME", "").strip()
+    hf_hub_cache = os.environ.get("HF_HUB_CACHE", "").strip()
+    if hf_hub_cache or hf_home:
+        cache_dir = Path(hf_hub_cache) if hf_hub_cache else (Path(hf_home) / "hub")
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        load_kwargs["cache_dir"] = str(cache_dir)
+    model, tokenizer = LoaderCls.from_pretrained(**load_kwargs)
+    return model, tokenizer, LoaderCls
+
+
+def run_sft_training(
+    model_spec: ModelSpec,
+    train_cfg: TrainingConfig,
+    sft_jsonl: Path,
+    output_dir: Path,
+) -> dict[str, Any]:
+    """Run response-only QLoRA SFT using Unsloth + TRL."""
+    from datasets import load_dataset
+    from trl import SFTConfig, SFTTrainer
+    from unsloth.chat_templates import train_on_responses_only
+
+    t0 = time.perf_counter()
+    model = tokenizer = trainer = None
+    try:
+        model, tokenizer, loader_cls = load_trainable_model(model_spec, train_cfg)
+        txt_tok = getattr(tokenizer, "tokenizer", tokenizer)
+
+        peft_kwargs: dict[str, Any] = {
+            "r": train_cfg.lora_r,
+            "lora_alpha": train_cfg.lora_alpha,
+            "lora_dropout": train_cfg.lora_dropout,
+            "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+            "use_gradient_checkpointing": "unsloth",
+            "random_state": train_cfg.seed,
+        }
+        if model_spec.use_vision_model:
+            peft_kwargs.update({"finetune_vision_layers": False, "finetune_language_layers": True})
+        model = loader_cls.get_peft_model(model, **peft_kwargs)
+
+        ds = load_dataset("json", data_files=str(sft_jsonl), split="train")
+
+        def _format_row(example: dict) -> dict:
+            try:
+                text = txt_tok.apply_chat_template(
+                    example["messages"], tokenize=False, add_generation_prompt=False, enable_thinking=False
+                )
+            except TypeError:
+                text = txt_tok.apply_chat_template(
+                    example["messages"], tokenize=False, add_generation_prompt=False
+                )
+            return {"text": text}
+
+        ds = ds.map(_format_row)
+
+        output_dir.mkdir(parents=True, exist_ok=True)
+        tok_kw = "processing_class" if "processing_class" in inspect.signature(SFTTrainer.__init__).parameters else "tokenizer"
+        trainer = SFTTrainer(
+            model=model,
+            train_dataset=ds,
+            args=SFTConfig(
+                output_dir=str(output_dir),
+                num_train_epochs=train_cfg.sft_epochs,
+                per_device_train_batch_size=train_cfg.sft_batch_size,
+                gradient_accumulation_steps=train_cfg.sft_grad_accum,
+                learning_rate=train_cfg.sft_lr,
+                lr_scheduler_type="cosine",
+                warmup_ratio=0.05,
+                bf16=True,
+                logging_steps=10,
+                save_strategy="epoch",
+                seed=train_cfg.seed,
+                dataset_text_field="text",
+                max_length=train_cfg.max_seq_length,
+            ),
+            **{tok_kw: txt_tok},
+        )
+        trainer = train_on_responses_only(
+            trainer,
+            instruction_part=model_spec.instruction_part,
+            response_part=model_spec.response_part,
+        )
+        if train_cfg.train_final_turn_only and trainer.train_dataset is not None:
+            resp_ids = txt_tok.encode(model_spec.response_part, add_special_tokens=False)
+            if resp_ids:
+                trainer.train_dataset = trainer.train_dataset.map(
+                    lambda ex: {
+                        "labels": mask_to_final_response_only(ex["input_ids"], ex["labels"], resp_ids)
+                    }
+                )
+        trainer.train()
+
+        final_dir = output_dir / "final"
+        model.save_pretrained(str(final_dir))
+        tokenizer.save_pretrained(str(final_dir))
+        return {
+            "adapter_dir": str(final_dir),
+            "wall_sec": round(time.perf_counter() - t0, 2),
+            "train_rows": len(ds),
+        }
+    finally:
+        _release_torch_vram(trainer, model, tokenizer)
+
+
+def run_dpo_training(
+    model_spec: ModelSpec,
+    train_cfg: TrainingConfig,
+    dpo_jsonl: Path,
+    sft_adapter_dir: Path,
+    output_dir: Path,
+) -> dict[str, Any]:
+    """Run DPO preference alignment anchored to the SFT LoRA adapter."""
+    from datasets import load_dataset
+    from trl import DPOConfig, DPOTrainer
+
+    t0 = time.perf_counter()
+    model = tokenizer = trainer = None
+    try:
+        model, tokenizer, _ = load_trainable_model(model_spec, train_cfg, adapter_dir=str(sft_adapter_dir))
+        txt_tok = getattr(tokenizer, "tokenizer", tokenizer)
+        ds = load_dataset("json", data_files=str(dpo_jsonl), split="train")
+
+        output_dir.mkdir(parents=True, exist_ok=True)
+        tok_kw = "processing_class" if "processing_class" in inspect.signature(DPOTrainer.__init__).parameters else "tokenizer"
+        trainer = DPOTrainer(
+            model=model,
+            ref_model=None,
+            train_dataset=ds,
+            args=DPOConfig(
+                output_dir=str(output_dir),
+                beta=train_cfg.dpo_beta,
+                num_train_epochs=train_cfg.dpo_epochs,
+                per_device_train_batch_size=train_cfg.dpo_batch_size,
+                gradient_accumulation_steps=train_cfg.dpo_grad_accum,
+                learning_rate=train_cfg.dpo_lr,
+                lr_scheduler_type="cosine",
+                warmup_ratio=0.1,
+                bf16=True,
+                logging_steps=5,
+                save_strategy="epoch",
+                seed=train_cfg.seed,
+                max_length=train_cfg.max_seq_length,
+                max_prompt_length=train_cfg.max_seq_length // 2,
+            ),
+            **{tok_kw: txt_tok},
+        )
+        trainer.train()
+
+        final_dir = output_dir / "final"
+        model.save_pretrained(str(final_dir))
+        tokenizer.save_pretrained(str(final_dir))
+        return {
+            "adapter_dir": str(final_dir),
+            "wall_sec": round(time.perf_counter() - t0, 2),
+            "dpo_pairs": len(ds),
+        }
+    finally:
+        _release_torch_vram(trainer, model, tokenizer)
+
+
+def export_to_gguf(
+    model_spec: ModelSpec,
+    train_cfg: TrainingConfig,
+    adapter_dir: Path,
+    out_dir: Path,
+    quants: list[str] | None = None,
+) -> dict[str, Any]:
+    """Merge LoRA adapter and export quantized GGUF + Ollama Modelfile(s)."""
+    t0 = time.perf_counter()
+    quant_list = [q.strip().lower() for q in (quants or train_cfg.quants) if q.strip()]
+    primary_quant = quant_list[0] if quant_list else "q4_k_m"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    model = tokenizer = None
+    exported: dict[str, str] = {}
+    try:
+        model, tokenizer, _ = load_trainable_model(model_spec, train_cfg, adapter_dir=str(adapter_dir))
+        with tempfile.TemporaryDirectory(prefix="rightsize_gguf_", dir=str(out_dir.resolve())) as tmp_s:
+            orig_cwd = os.getcwd()
+            try:
+                os.chdir(tmp_s)
+                model.save_pretrained_gguf(
+                    str(out_dir.resolve()),
+                    tokenizer,
+                    quantization_method=quant_list if len(quant_list) > 1 else primary_quant,
+                )
+            finally:
+                os.chdir(orig_cwd)
+    finally:
+        _release_torch_vram(model, tokenizer)
+
+    gguf_files = sorted(out_dir.glob("*.gguf"))
+    for q in quant_list:
+        match = [f for f in gguf_files if q in f.name.lower()]
+        chosen = match[0] if match else (gguf_files[0] if gguf_files else None)
+        if chosen:
+            exported[q] = str(chosen)
+            mf = f"FROM ./{chosen.name}\nPARAMETER temperature 0.7\nPARAMETER num_ctx 8192\n"
+            (out_dir / f"Modelfile.{q}").write_text(mf, encoding="utf-8")
+            if q == primary_quant:
+                (out_dir / "Modelfile").write_text(mf, encoding="utf-8")
+
+    if exported and "f16" not in quant_list and "bf16" not in quant_list:
+        for f in list(out_dir.glob("*.gguf")):
+            if "f16" in f.name.lower() or "bf16" in f.name.lower():
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+
+    weights_gb = 0.0
+    if primary_quant in exported:
+        weights_gb = round(Path(exported[primary_quant]).stat().st_size / (1024**3), 3)
+
+    return {
+        "gguf_dir": str(out_dir),
+        "exported": exported,
+        "primary_quant": primary_quant,
+        "weights_gb": weights_gb,
+        "wall_sec": round(time.perf_counter() - t0, 2),
+    }

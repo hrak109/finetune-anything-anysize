@@ -1,0 +1,39 @@
+name: receipt-json-extractor
+output_dir: runs/receipt-json-extractor
+system_prompt: >
+  Extract receipt details into a single JSON object inside a ```json ... ``` block
+  with keys: merchant (string), total (number), currency (string), and date (YYYY-MM-DD).
+student_system_prompt: >
+  Extract receipt JSON: {"merchant": str, "total": float, "currency": str, "date": "YYYY-MM-DD"}.
+teacher:
+  provider: ollama
+  base_url: http://127.0.0.1:11434/v1
+  model: gemma4:31b
+student_inference:
+  provider: ollama
+  base_url: http://127.0.0.1:11434/v1
+  model: auto
+students:
+  - qwen2.5-0.5b
+  - qwen2.5-1.5b
+  - llama3.2-3b
+  - qwen2.5-7b
+data:
+  mode: prompt_answer_pairs
+  train_path: examples/receipt_extractor/sample_data.jsonl
+  eval_split_ratio: 0.25
+validation:
+  require_json: true
+  json_required_keys: [merchant, total, currency, date]
+  semantic_judge: false
+targets:
+  min_accuracy_pct: 92.0
+  max_p95_latency_ms: 3000.0
+  max_params_b: 8.0
+  search_strategy: ascending
+  max_loops_per_model: 3
+  min_marginal_gain_pct: 1.0
+  patience: 2
+router:
+  enabled: false
+task_plugin: examples/receipt_extractor/custom_validator.py:ReceiptTaskSpec

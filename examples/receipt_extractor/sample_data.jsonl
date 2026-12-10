@@ -1,0 +1,8 @@
+{"prompt": "Coffee Shop receipt: $6.50 USD on 2026-03-14", "answer": "```json\n{\"merchant\": \"Coffee Shop\", \"total\": 6.5, \"currency\": \"USD\", \"date\": \"2026-03-14\"}\n```", "category": "dining"}
+{"prompt": "Bookstore invoice total 24.99 EUR dated 2026-04-02", "answer": "```json\n{\"merchant\": \"Bookstore\", \"total\": 24.99, \"currency\": \"EUR\", \"date\": \"2026-04-02\"}\n```", "category": "retail"}
+{"prompt": "Metro Transit pass 45.00 USD purchased 2026-05-01", "answer": "```json\n{\"merchant\": \"Metro Transit\", \"total\": 45.0, \"currency\": \"USD\", \"date\": \"2026-05-01\"}\n```", "category": "transit"}
+{"prompt": "Fresh Market groceries 82.30 USD on 2026-05-10", "answer": "```json\n{\"merchant\": \"Fresh Market\", \"total\": 82.3, \"currency\": \"USD\", \"date\": \"2026-05-10\"}\n```", "category": "groceries"}
+{"prompt": "City Pharmacy receipt 14.25 USD on 2026-06-03", "answer": "```json\n{\"merchant\": \"City Pharmacy\", \"total\": 14.25, \"currency\": \"USD\", \"date\": \"2026-06-03\"}\n```", "category": "health"}
+{"prompt": "Airport Shuttle 32.00 USD on 2026-06-18", "answer": "```json\n{\"merchant\": \"Airport Shuttle\", \"total\": 32.0, \"currency\": \"USD\", \"date\": \"2026-06-18\"}\n```", "category": "transit"}
+{"prompt": "Green Tea Cafe 11.40 USD on 2026-07-04", "answer": "```json\n{\"merchant\": \"Green Tea Cafe\", \"total\": 11.4, \"currency\": \"USD\", \"date\": \"2026-07-04\"}\n```", "category": "dining"}
+{"prompt": "Hardware Supply 119.00 USD on 2026-07-19", "answer": "```json\n{\"merchant\": \"Hardware Supply\", \"total\": 119.0, \"currency\": \"USD\", \"date\": \"2026-07-19\"}\n```", "category": "retail"}

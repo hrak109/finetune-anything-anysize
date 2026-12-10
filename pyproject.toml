@@ -1,0 +1,89 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rightsize-llm"
+version = "0.1.0"
+description = "Grounded LLM distillation, iterative Two-Gate + DPO refinement, automated model right-sizing, and optional ONNX complexity routing."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+keywords = [
+    "llm",
+    "fine-tuning",
+    "distillation",
+    "right-sizing",
+    "qlora",
+    "dpo",
+    "gguf",
+    "ollama",
+    "vllm",
+    "onnx",
+    "edge-ai",
+    "model-routing",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "pydantic>=2.6",
+    "pyyaml>=6.0",
+    "httpx>=0.27",
+    "typer>=0.12",
+    "rich>=13.7",
+    "numpy>=1.26",
+    "tqdm>=4.66",
+]
+
+[project.optional-dependencies]
+train = [
+    "torch>=2.3",
+    "transformers>=4.45",
+    "datasets>=2.20",
+    "peft>=0.12",
+    "trl>=0.11",
+    "accelerate>=0.34",
+    "bitsandbytes>=0.43",
+    "unsloth",
+]
+router = [
+    "torch>=2.3",
+    "transformers>=4.45",
+    "scikit-learn>=1.4",
+    "onnx>=1.16",
+    "onnxruntime>=1.18",
+    "sentencepiece>=0.2",
+    "protobuf>=4.25",
+]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+docs = [
+    "pypdf>=4.0",
+    "python-docx>=1.1",
+]
+
+[project.scripts]
+rightsize = "rightsize_llm.cli:app"
+rightsize-llm = "rightsize_llm.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
