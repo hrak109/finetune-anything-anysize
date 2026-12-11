@@ -89,9 +89,14 @@ def load_trainable_model(model_spec: ModelSpec, train_cfg: TrainingConfig, adapt
     hf_token = os.environ.get(train_cfg.hf_token_env) or os.environ.get("HF_TOKEN") or None
     load_kwargs: dict[str, Any] = {
         "model_name": target,
-        "max_seq_length": train_cfg.max_seq_length,
         "load_in_4bit": train_cfg.load_in_4bit,
     }
+    sig = inspect.signature(LoaderCls.from_pretrained)
+    accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    if accepts_var_kw or "max_seq_length" in sig.parameters:
+        load_kwargs["max_seq_length"] = train_cfg.max_seq_length
+    if model_spec.use_vision_model and (accepts_var_kw or "use_gradient_checkpointing" in sig.parameters):
+        load_kwargs["use_gradient_checkpointing"] = "unsloth"
     if hf_token:
         load_kwargs["token"] = hf_token
     hf_home = os.environ.get("HF_HOME", "").strip()

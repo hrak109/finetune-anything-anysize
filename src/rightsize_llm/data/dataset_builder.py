@@ -10,7 +10,7 @@ from pathlib import Path
 import random
 from typing import Callable
 
-from rightsize_llm.config import ExperimentConfig
+from rightsize_llm.config import ExperimentConfig, expand_path
 from rightsize_llm.data.dataset_validator import (
     ANSWER_FIELD_ALIASES,
     PROMPT_FIELD_ALIASES,
@@ -236,7 +236,7 @@ def build_or_load_dataset(
     raw_train: list[TaskSample] = []
     raw_eval: list[TaskSample] = []
     ref_chunks = (
-        load_domain_knowledge(Path(dcfg.reference_knowledge_path)).chunks
+        load_domain_knowledge(expand_path(dcfg.reference_knowledge_path)).chunks
         if dcfg.reference_knowledge_path
         else []
     )
@@ -272,10 +272,10 @@ def build_or_load_dataset(
             raise ValueError("Mode 'prompts_only' requires data.train_path.")
         if teacher_fn is None:
             raise ValueError("Mode 'prompts_only' requires an active teacher endpoint.")
-        all_samples = [_record_to_sample(r, config) for r in _load_records(Path(dcfg.train_path))]
+        all_samples = [_record_to_sample(r, config) for r in _load_records(expand_path(dcfg.train_path))]
         distilled = _distill_answers(all_samples, task, teacher_fn, workers=config.workers)
         if dcfg.eval_path:
-            ev_raw = [_record_to_sample(r, config) for r in _load_records(Path(dcfg.eval_path))]
+            ev_raw = [_record_to_sample(r, config) for r in _load_records(expand_path(dcfg.eval_path))]
             raw_eval = _distill_answers(ev_raw, task, teacher_fn, workers=config.workers)
             raw_train = distilled
         else:
@@ -290,13 +290,13 @@ def build_or_load_dataset(
         if teacher_fn is None:
             raise ValueError("Mode 'teacher_parsed_file' requires an active teacher endpoint.")
         ref_chunks = (
-            load_domain_knowledge(Path(dcfg.reference_knowledge_path)).chunks
+            load_domain_knowledge(expand_path(dcfg.reference_knowledge_path)).chunks
             if dcfg.reference_knowledge_path
             else []
         )
         total_needed = dcfg.num_synthetic_train + dcfg.num_synthetic_eval
         raw_pairs = parse_messy_file_with_teacher(
-            Path(dcfg.train_path),
+            expand_path(dcfg.train_path),
             instructions=dcfg.goal_description,
             system_prompt=config.system_prompt,
             teacher_fn=teacher_fn,
@@ -318,7 +318,7 @@ def build_or_load_dataset(
             raise ValueError("Mode 'domain_knowledge' requires data.context_path.")
         if teacher_fn is None:
             raise ValueError("Mode 'domain_knowledge' requires an active teacher endpoint.")
-        doc_rep = load_domain_knowledge(Path(dcfg.context_path))
+        doc_rep = load_domain_knowledge(expand_path(dcfg.context_path))
         if not doc_rep.ok:
             raise ValueError("; ".join(doc_rep.errors))
         total_needed = dcfg.num_synthetic_train + dcfg.num_synthetic_eval
@@ -360,7 +360,7 @@ def build_or_load_dataset(
             raise ValueError("Mode 'few_shot_examples' requires an active teacher endpoint.")
         seeds = list(dcfg.few_shot_pairs)
         if not seeds and dcfg.train_path:
-            loaded = [_record_to_sample(r, config) for r in _load_records(Path(dcfg.train_path))]
+            loaded = [_record_to_sample(r, config) for r in _load_records(expand_path(dcfg.train_path))]
             seeds = [{"prompt": s.prompt, "response": s.answer or ""} for s in loaded if s.prompt and s.answer]
         if not seeds:
             raise ValueError("Mode 'few_shot_examples' requires data.few_shot_pairs or data.train_path.")
@@ -399,7 +399,7 @@ def build_or_load_dataset(
     elif dcfg.mode in {"prompt_answer_pairs", "direct_dataset"}:
         if not dcfg.train_path:
             raise ValueError(f"Mode '{dcfg.mode}' requires data.train_path.")
-        all_samples = [_record_to_sample(r, config) for r in _load_records(Path(dcfg.train_path))]
+        all_samples = [_record_to_sample(r, config) for r in _load_records(expand_path(dcfg.train_path))]
         valid_samples = [
             s for s in all_samples if s.prompt and s.answer and task.validate_deterministic(s.answer, s).ok
         ]
@@ -432,7 +432,7 @@ def build_or_load_dataset(
                 if added == 0 and rnd >= 2:
                     break
         if dcfg.eval_path:
-            ev_all = [_record_to_sample(r, config) for r in _load_records(Path(dcfg.eval_path))]
+            ev_all = [_record_to_sample(r, config) for r in _load_records(expand_path(dcfg.eval_path))]
             raw_eval = [s for s in ev_all if s.prompt]
             raw_train = valid_samples
         else:
@@ -496,7 +496,7 @@ def generate_dataset_shard(
     if dcfg.mode == "prompts_only":
         if not dcfg.train_path:
             raise ValueError("Mode 'prompts_only' requires data.train_path.")
-        all_samples = [_record_to_sample(r, config) for r in _load_records(Path(dcfg.train_path))]
+        all_samples = [_record_to_sample(r, config) for r in _load_records(expand_path(dcfg.train_path))]
         slice_samples = [s for idx, s in enumerate(all_samples) if idx % num_shards == shard_id]
         samples = _distill_answers(slice_samples, task, teacher_fn, workers=config.workers)
     elif dcfg.mode == "goal_description":
@@ -521,12 +521,12 @@ def generate_dataset_shard(
     elif dcfg.mode == "domain_knowledge":
         if not dcfg.context_path:
             raise ValueError("Mode 'domain_knowledge' requires data.context_path.")
-        doc_rep = load_domain_knowledge(Path(dcfg.context_path))
+        doc_rep = load_domain_knowledge(expand_path(dcfg.context_path))
         if not doc_rep.ok:
             raise ValueError("; ".join(doc_rep.errors))
         shard_chunks = [c for idx, c in enumerate(doc_rep.chunks) if idx % num_shards == shard_id] or doc_rep.chunks
         ref_chunks = (
-            load_domain_knowledge(Path(dcfg.reference_knowledge_path)).chunks
+            load_domain_knowledge(expand_path(dcfg.reference_knowledge_path)).chunks
             if dcfg.reference_knowledge_path
             else []
         )

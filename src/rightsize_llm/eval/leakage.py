@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
-_WORD_RE = re.compile(r"[a-z0-9가-힣]+", re.IGNORECASE)
+_WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 
 
 def normalize_text(text: str) -> str:

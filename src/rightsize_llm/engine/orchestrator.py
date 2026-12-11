@@ -11,7 +11,7 @@ import shutil
 import subprocess
 from typing import Any, Callable, Protocol
 
-from rightsize_llm.config import ExperimentConfig
+from rightsize_llm.config import ExperimentConfig, expand_path
 from rightsize_llm.data.dataset_builder import DatasetBundle, build_or_load_dataset
 from rightsize_llm.eval.validators import evaluate_two_gate
 from rightsize_llm.llm.client import LLMClient
@@ -357,7 +357,7 @@ class AdaptiveSizingEngine:
 
         extra_path = self.config.training.extra_dpo_path
         if extra_path:
-            ep = Path(extra_path)
+            ep = expand_path(extra_path)
             if ep.exists():
                 extra_rows = [json.loads(line) for line in ep.read_text(encoding="utf-8").splitlines() if line.strip()]
                 for _ in range(max(1, self.config.training.extra_dpo_repeat)):
@@ -377,6 +377,7 @@ class AdaptiveSizingEngine:
         eval_rows: list[dict],
         history: list[LoopRecord],
         completed_map: dict[tuple[str, int], LoopRecord] | None = None,
+        resume: bool = False,
     ) -> tuple[bool, LoopRecord | None, str]:
         """Run SFT + iterative DPO loops for one student model. Returns (met_sla, best_record, best_tag)."""
         targets = self.config.targets
@@ -417,6 +418,7 @@ class AdaptiveSizingEngine:
                 decision=f"pruned:{pre_reason}",
             )
             history.append(rec)
+            self._persist_reports(bundle, history, None, None)
             self.progress(f"[PRUNED] {spec.key} ({spec.params_b}B): {pre_reason}")
             return False, None, ""
 
@@ -443,19 +445,29 @@ class AdaptiveSizingEngine:
             loop_dir = model_root / f"loop_{loop_idx}"
             tag = f"{self.config.name}-{spec.key}-l{loop_idx}".lower().replace("_", "-")
             if loop_idx == 0:
-                self._free_ollama_vram(extra_tag=best_tag or None)
-                self.progress(f"[{spec.key} | Loop 0] Running QLoRA SFT...")
-                current_adapter = self.backend.train_sft(spec, bundle.train_path, loop_dir / "sft")
+                saved_sft = loop_dir / "sft" / "final"
+                if resume and (saved_sft / "adapter_config.json").exists():
+                    self.progress(f"[RESUME] [{spec.key} | Loop 0] Reusing existing SFT adapter -> {saved_sft}")
+                    current_adapter = saved_sft
+                else:
+                    self._free_ollama_vram(extra_tag=best_tag or None)
+                    self.progress(f"[{spec.key} | Loop 0] Running QLoRA SFT...")
+                    current_adapter = self.backend.train_sft(spec, bundle.train_path, loop_dir / "sft")
             else:
                 assert current_adapter is not None
-                dpo_path = loop_dir / "dpo_pairs.jsonl"
-                n_pairs = self._mine_dpo_pairs(best_tag, train_rows, dpo_path)
-                if n_pairs == 0:
-                    self.progress(f"[{spec.key} | Loop {loop_idx}] No DPO failure pairs mined; stopping loops.")
-                    break
-                self._free_ollama_vram(extra_tag=best_tag or None)
-                self.progress(f"[{spec.key} | Loop {loop_idx}] Running DPO on {n_pairs} mined/hard pairs...")
-                current_adapter = self.backend.train_dpo(spec, dpo_path, current_adapter, loop_dir / "dpo")
+                saved_dpo = loop_dir / "dpo" / "final"
+                if resume and (saved_dpo / "adapter_config.json").exists():
+                    self.progress(f"[RESUME] [{spec.key} | Loop {loop_idx}] Reusing existing DPO adapter -> {saved_dpo}")
+                    current_adapter = saved_dpo
+                else:
+                    dpo_path = loop_dir / "dpo_pairs.jsonl"
+                    n_pairs = self._mine_dpo_pairs(best_tag, train_rows, dpo_path)
+                    if n_pairs == 0:
+                        self.progress(f"[{spec.key} | Loop {loop_idx}] No DPO failure pairs mined; stopping loops.")
+                        break
+                    self._free_ollama_vram(extra_tag=best_tag or None)
+                    self.progress(f"[{spec.key} | Loop {loop_idx}] Running DPO on {n_pairs} mined/hard pairs...")
+                    current_adapter = self.backend.train_dpo(spec, dpo_path, current_adapter, loop_dir / "dpo")
 
             served_tag, weights_gb = self.backend.export_student(spec, current_adapter, loop_dir / "gguf", tag)
             ev = self._evaluate_served_model(served_tag, eval_rows)
@@ -502,6 +514,7 @@ class AdaptiveSizingEngine:
                 artifact_dir=str(loop_dir / "gguf"),
             )
             history.append(rec)
+            self._persist_reports(bundle, history, rec if decision == "SLA_MET" else None, best_rec or rec)
             self.progress(
                 f"[{spec.key} | Loop {loop_idx}] Pass={ev.pass_rate_pct}% [{ev.ci_low_pct}-{ev.ci_high_pct}%] "
                 f"| Speed={ev.avg_tokens_per_sec} tok/s | P95={ev.p95_latency_ms}ms | Size={weights_gb}GB -> {decision}"
@@ -592,8 +605,9 @@ class AdaptiveSizingEngine:
         summary_path = self.run_dir / "run_summary.json"
         if resume and summary_path.exists():
             prev = json.loads(summary_path.read_text(encoding="utf-8"))
+            valid_fields = set(LoopRecord.__dataclass_fields__.keys())
             for item in prev.get("history", []):
-                rec = LoopRecord(**item)
+                rec = LoopRecord(**{k: v for k, v in item.items() if k in valid_fields})
                 history.append(rec)
                 completed_map[(rec.model_key, rec.loop)] = rec
             self.progress(f"[RESUME] Loaded {len(history)} prior loop record(s) from {summary_path}")
@@ -608,7 +622,7 @@ class AdaptiveSizingEngine:
             while lo <= hi:
                 mid = (lo + hi) // 2
                 met, best_r, best_t = self._evaluate_student_candidate(
-                    candidates[mid], bundle, train_rows, eval_rows, history, completed_map=completed_map
+                    candidates[mid], bundle, train_rows, eval_rows, history, completed_map=completed_map, resume=resume
                 )
                 if best_r and (overall_best is None or best_r.pass_rate_pct > overall_best.pass_rate_pct):
                     overall_best, overall_best_tag = best_r, best_t
@@ -621,7 +635,7 @@ class AdaptiveSizingEngine:
         else:
             for spec in candidates:
                 met, best_r, best_t = self._evaluate_student_candidate(
-                    spec, bundle, train_rows, eval_rows, history, completed_map=completed_map
+                    spec, bundle, train_rows, eval_rows, history, completed_map=completed_map, resume=resume
                 )
                 if best_r and (overall_best is None or best_r.pass_rate_pct > overall_best.pass_rate_pct):
                     overall_best, overall_best_tag = best_r, best_t

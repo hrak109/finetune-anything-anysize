@@ -2,10 +2,16 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+
+def expand_path(p: str | Path) -> Path:
+    """Expand environment variables ($HOME, $SCRATCH) and leading ~ in any config path."""
+    return Path(os.path.expandvars(str(p))).expanduser()
 
 
 class EndpointConfig(BaseModel):

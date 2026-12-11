@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from rightsize_llm.config import ExperimentConfig
+from rightsize_llm.config import ExperimentConfig, expand_path
 
 JSON_BLOCK_RE = re.compile(r"```json\s*([\s\S]*?)\s*```", re.IGNORECASE)
 _LEAKED_SPECIAL_TOKEN_RE = re.compile(
@@ -95,7 +95,7 @@ class TaskSpec:
         if self._ref_chunks is None:
             from rightsize_llm.data.dataset_validator import load_domain_knowledge
 
-            rep = load_domain_knowledge(Path(ref_path))
+            rep = load_domain_knowledge(expand_path(ref_path))
             self._ref_chunks = rep.chunks if rep.ok else []
         if not self._ref_chunks:
             return ""

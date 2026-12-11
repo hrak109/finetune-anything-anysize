@@ -286,3 +286,41 @@ def test_e2e_tui_step4_domain_knowledge_preview_and_review(tmp_path: Path, monke
 
     assert state.get("dataset_confirmed") == "yes"
     assert "dataset_preview_pending" not in state
+
+
+def test_expand_path_and_mid_model_adapter_reuse(tmp_path: Path, monkeypatch):
+    """Verify expand_path expands env vars/~ and --resume reuses saved SFT adapters without retraining."""
+    from rightsize_llm.config import expand_path
+
+    monkeypatch.setenv("CUSTOM_DATA_DIR", str(tmp_path))
+    assert expand_path("$CUSTOM_DATA_DIR/tiny.jsonl") == tmp_path / "tiny.jsonl"
+
+    _make_tiny_chat_dataset(tmp_path / "tiny.jsonl", n=16)
+    cfg = ExperimentConfig(
+        name="resume-sft-adapter",
+        output_dir=str(tmp_path / "runs" / "resume-sft-adapter"),
+        teacher=EndpointConfig(provider="ollama", model="gemma4:31b"),
+        students=["llama3.2-1b"],
+        data=DataConfig(mode="direct_dataset", train_path="$CUSTOM_DATA_DIR/tiny.jsonl", eval_split_ratio=0.25),
+        validation=ValidationConfig(require_json=True, json_required_keys=["answer"]),
+        targets=SizingTargets(min_accuracy_pct=90.0, min_tokens_per_sec=10.0, max_p95_latency_ms=None, max_params_b=4.5),
+    )
+
+    # Pre-populate a saved Loop-0 SFT adapter as if a previous run died after SFT but before GGUF export
+    saved_sft = Path(cfg.output_dir) / "models" / "llama3.2-1b" / "loop_0" / "sft" / "final"
+    saved_sft.mkdir(parents=True, exist_ok=True)
+    (saved_sft / "adapter_config.json").write_text("{}", encoding="utf-8")
+
+    # Simulate an empty history in run_summary.json so Loop 0 runs under --resume
+    (Path(cfg.output_dir) / "run_summary.json").write_text(json.dumps({"history": []}), encoding="utf-8")
+
+    backend = _FastMockBackend()
+    engine = AdaptiveSizingEngine(
+        cfg,
+        backend=backend,
+        teacher_fn=lambda _: '{"answer": "ok"}',
+        progress_cb=lambda _: None,
+    )
+    summary = engine.run(resume=True)
+    assert backend.sft_calls == 0  # Reused saved adapter without re-running Loop 0 SFT
+    assert summary["winner_model"] == "llama3.2-1b"
