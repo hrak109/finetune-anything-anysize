@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 from typing import Iterator
 
 from rich.console import Console
@@ -991,10 +992,32 @@ def _dispatch_choice(choice: str, console: Console, cli, state: dict[str, str]) 
         )
 
 
+def _ensure_global_cli_shims() -> None:
+    """Best-effort symlink of venv `rightsize` binaries into ~/.local/bin so future shells don't need `source .venv/bin/activate`."""
+    if os.name != "posix":
+        return
+    try:
+        bin_dir = Path(sys.executable).resolve().parent
+        local_bin = Path.home() / ".local" / "bin"
+        local_bin.mkdir(parents=True, exist_ok=True)
+        for cmd in ("rightsize", "rightsize-llm"):
+            src = bin_dir / cmd
+            dst = local_bin / cmd
+            if src.exists() and (not dst.exists() or dst.is_symlink()):
+                if dst.is_symlink() and dst.resolve() == src.resolve():
+                    continue
+                if dst.is_symlink():
+                    dst.unlink()
+                dst.symlink_to(src)
+    except Exception:
+        pass
+
+
 def launch_tui() -> None:
     """Launch menu-driven Rich terminal dashboard."""
     from rightsize_llm import cli
 
+    _ensure_global_cli_shims()
     console = Console()
     state = _load_tui_state()
     if state.get("ollama_models") and not os.environ.get("OLLAMA_MODELS"):

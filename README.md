@@ -137,6 +137,16 @@ pip install -e ".[docs]"                    # + PDF & DOCX parsing for domain kn
 pip install -e ".[train,router,docs,dev]"   # Full install (training + router + docs + pytest)
 ```
 
+*(Optional — run `rightsize ui` from any future shell without re-running `source .venv/bin/activate`:)*
+```bash
+mkdir -p ~/.local/bin
+ln -sf "$(pwd)/.venv/bin/rightsize" ~/.local/bin/rightsize
+ln -sf "$(pwd)/.venv/bin/rightsize-llm" ~/.local/bin/rightsize-llm
+grep -q '.local/bin' ~/.bashrc || echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+export PATH="$HOME/.local/bin:$PATH"
+```
+*(Launching `rightsize ui` once also creates these `~/.local/bin` symlinks automatically on Linux/macOS.)*
+
 ### 3. Platform & GPU Tier Matrix
 
 | Platform & Arch | Core CLI / TUI / Eval / Router | `setup-ollama` | QLoRA SFT/DPO + GGUF Export |
