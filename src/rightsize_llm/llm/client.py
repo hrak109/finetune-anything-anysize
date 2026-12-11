@@ -36,6 +36,7 @@ class LLMClient:
     def __init__(self, config: EndpointConfig):
         self.config = config
         self._client = httpx.Client(timeout=config.timeout_sec)
+        self._no_think_models: set[str] = set()
 
     def close(self) -> None:
         self._client.close()
@@ -101,9 +102,13 @@ class LLMClient:
                             "num_ctx": self.config.num_ctx,
                         },
                     }
-                    if disable_thinking:
+                    if disable_thinking and target_model not in self._no_think_models:
                         payload["think"] = False
                     resp = self._client.post(f"{self._ollama_root()}/api/chat", json=payload)
+                    if resp.status_code == 400 and "think" in payload and "think" in resp.text.lower():
+                        self._no_think_models.add(target_model)
+                        payload.pop("think", None)
+                        resp = self._client.post(f"{self._ollama_root()}/api/chat", json=payload)
                     resp.raise_for_status()
                     data = resp.json()
                     elapsed_ms = (time.perf_counter() - t0) * 1000.0
