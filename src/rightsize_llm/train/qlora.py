@@ -160,8 +160,11 @@ def run_sft_training(
                 )
             return {"text": text}
 
-        ds = ds.map(_format_row)
+        ds = ds.map(_format_row, remove_columns=ds.column_names)
 
+        import torch
+
+        use_bf16 = bool(torch.cuda.is_available() and torch.cuda.is_bf16_supported())
         output_dir.mkdir(parents=True, exist_ok=True)
         tok_kw = "processing_class" if "processing_class" in inspect.signature(SFTTrainer.__init__).parameters else "tokenizer"
         trainer = SFTTrainer(
@@ -177,7 +180,8 @@ def run_sft_training(
                     "learning_rate": train_cfg.sft_lr,
                     "lr_scheduler_type": "cosine",
                     "warmup_ratio": 0.05,
-                    "bf16": True,
+                    "bf16": use_bf16,
+                    "fp16": not use_bf16,
                     "optim": "adamw_8bit",
                     "report_to": "none",
                     "logging_steps": 10,
@@ -263,6 +267,9 @@ def run_dpo_training(
 
         ds = ds.map(_format_dpo, remove_columns=ds.column_names)
 
+        import torch
+
+        use_bf16 = bool(torch.cuda.is_available() and torch.cuda.is_bf16_supported())
         output_dir.mkdir(parents=True, exist_ok=True)
         tok_kw = "processing_class" if "processing_class" in inspect.signature(DPOTrainer.__init__).parameters else "tokenizer"
         trainer = DPOTrainer(
@@ -280,7 +287,8 @@ def run_dpo_training(
                     "learning_rate": train_cfg.dpo_lr,
                     "lr_scheduler_type": "cosine",
                     "warmup_ratio": 0.1,
-                    "bf16": True,
+                    "bf16": use_bf16,
+                    "fp16": not use_bf16,
                     "optim": "adamw_8bit",
                     "report_to": "none",
                     "logging_steps": 5,
