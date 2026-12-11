@@ -135,13 +135,14 @@ class LocalQLoRABackend:
                 or (str(local_bin) if local_bin.exists() else None)
                 or "ollama"
             )
-            subprocess.run(
+            proc = subprocess.run(
                 [ollama_bin, "create", tag, "-f", "Modelfile"],
                 cwd=str(out_dir),
-                check=True,
                 capture_output=True,
                 text=True,
             )
+            if proc.returncode != 0:
+                raise RuntimeError(f"ollama create '{tag}' failed (rc={proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}")
         return tag, float(res["weights_gb"])
 
     def generate_reply(self, served_tag: str, messages: list[dict[str, str]]) -> tuple[str, float]:
