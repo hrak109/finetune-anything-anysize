@@ -122,16 +122,29 @@ def run_sft_training(
         model, tokenizer, loader_cls = load_trainable_model(model_spec, train_cfg)
         txt_tok = getattr(tokenizer, "tokenizer", tokenizer)
 
-        peft_kwargs: dict[str, Any] = {
-            "r": train_cfg.lora_r,
-            "lora_alpha": train_cfg.lora_alpha,
-            "lora_dropout": train_cfg.lora_dropout,
-            "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
-            "use_gradient_checkpointing": "unsloth",
-            "random_state": train_cfg.seed,
-        }
         if model_spec.use_vision_model:
-            peft_kwargs.update({"finetune_vision_layers": False, "finetune_language_layers": True})
+            peft_kwargs: dict[str, Any] = {
+                "finetune_vision_layers": False,
+                "finetune_language_layers": True,
+                "finetune_attention_modules": True,
+                "finetune_mlp_modules": True,
+                "r": train_cfg.lora_r,
+                "lora_alpha": train_cfg.lora_alpha,
+                "lora_dropout": train_cfg.lora_dropout,
+                "bias": "none",
+                "use_gradient_checkpointing": "unsloth",
+                "random_state": train_cfg.seed,
+            }
+        else:
+            peft_kwargs = {
+                "r": train_cfg.lora_r,
+                "lora_alpha": train_cfg.lora_alpha,
+                "lora_dropout": train_cfg.lora_dropout,
+                "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+                "bias": "none",
+                "use_gradient_checkpointing": "unsloth",
+                "random_state": train_cfg.seed,
+            }
         model = loader_cls.get_peft_model(model, **peft_kwargs)
 
         ds = load_dataset("json", data_files=str(sft_jsonl), split="train")
@@ -165,6 +178,8 @@ def run_sft_training(
                     "lr_scheduler_type": "cosine",
                     "warmup_ratio": 0.05,
                     "bf16": True,
+                    "optim": "adamw_8bit",
+                    "report_to": "none",
                     "logging_steps": 10,
                     "save_strategy": "epoch",
                     "seed": train_cfg.seed,
@@ -227,6 +242,26 @@ def run_dpo_training(
         model, tokenizer, _ = load_trainable_model(model_spec, train_cfg, adapter_dir=str(sft_adapter_dir))
         txt_tok = getattr(tokenizer, "tokenizer", tokenizer)
         ds = load_dataset("json", data_files=str(dpo_jsonl), split="train")
+        eos = txt_tok.eos_token or ""
+
+        def _format_dpo(example: dict) -> dict:
+            p_raw = example["prompt"]
+            if isinstance(p_raw, list):
+                try:
+                    p_str = txt_tok.apply_chat_template(
+                        p_raw, tokenize=False, add_generation_prompt=True, enable_thinking=False
+                    )
+                except TypeError:
+                    p_str = txt_tok.apply_chat_template(p_raw, tokenize=False, add_generation_prompt=True)
+            else:
+                p_str = str(p_raw)
+            c_raw = example["chosen"]
+            r_raw = example["rejected"]
+            c_str = c_raw[0]["content"] if isinstance(c_raw, list) and c_raw else str(c_raw)
+            r_str = r_raw[0]["content"] if isinstance(r_raw, list) and r_raw else str(r_raw)
+            return {"prompt": p_str, "chosen": c_str + eos, "rejected": r_str + eos}
+
+        ds = ds.map(_format_dpo, remove_columns=ds.column_names)
 
         output_dir.mkdir(parents=True, exist_ok=True)
         tok_kw = "processing_class" if "processing_class" in inspect.signature(DPOTrainer.__init__).parameters else "tokenizer"
@@ -246,6 +281,8 @@ def run_dpo_training(
                     "lr_scheduler_type": "cosine",
                     "warmup_ratio": 0.1,
                     "bf16": True,
+                    "optim": "adamw_8bit",
+                    "report_to": "none",
                     "logging_steps": 5,
                     "save_strategy": "epoch",
                     "seed": train_cfg.seed,
@@ -287,13 +324,14 @@ def export_to_gguf(
     unsloth_modelfile_text: str | None = None
     try:
         model, tokenizer, _ = load_trainable_model(model_spec, train_cfg, adapter_dir=str(adapter_dir))
+        txt_tok = getattr(tokenizer, "tokenizer", tokenizer)
         with tempfile.TemporaryDirectory(prefix="rightsize_gguf_", dir=str(out_dir.resolve())) as tmp_s:
             orig_cwd = os.getcwd()
             try:
                 os.chdir(tmp_s)
                 model.save_pretrained_gguf(
                     "export",
-                    tokenizer,
+                    txt_tok,
                     quantization_method=quant_list if len(quant_list) > 1 else primary_quant,
                 )
             finally:
