@@ -850,6 +850,9 @@ def slurm_gen(
     hf_home_dir: Optional[Path] = typer.Option(None, "--hf-home-dir", help="Custom HF_HOME cache directory for the Slurm job"),
 ) -> None:
     """Generate a Slurm sbatch script for single-GPU or multi-shard parallel runs."""
+    mem = mem.strip().upper()
+    if mem.isdigit():
+        mem = f"{mem}G"
     teacher_model = "gemma4:31b"
     judge_pull_line = ""
     if config_path.exists():
@@ -1029,6 +1032,9 @@ def slurm_gen_preview(
     ollama_models_dir: Optional[Path] = None,
 ) -> Path:
     """Generate an editable Slurm GPU template script to run a 10-example teacher dataset preview."""
+    mem = mem.strip().upper()
+    if mem.isdigit():
+        mem = f"{mem}G"
     spec = json.loads(Path(spec_path).read_text(encoding="utf-8"))
     teacher_model = spec.get("teacher_model", "gemma4:31b")
     eff_om = str(ollama_models_dir) if ollama_models_dir else os.environ.get("OLLAMA_MODELS", "")

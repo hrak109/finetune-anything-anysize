@@ -911,7 +911,9 @@ def _dispatch_choice(choice: str, console: Console, cli, state: dict[str, str]) 
                     f"RAM >= {min_ram_g}G (GGUF merge + teacher mmap), suggested time ~{rec_time} (--resume auto-saves after every loop).[/dim]"
                 )
                 time_lim = Prompt.ask("Job time limit (HH:MM:SS)", default=state.get("slurm_time", rec_time))
-                mem = Prompt.ask("System RAM request (e.g. 32G, 48G, 64G)", default=state.get("slurm_mem", f"{min_ram_g}G"))
+                mem = Prompt.ask("System RAM request (e.g. 32G, 48G, 64G)", default=state.get("slurm_mem", f"{min_ram_g}G")).strip().upper()
+                if mem.isdigit():
+                    mem = f"{mem}G"
                 state["slurm_time"] = time_lim
                 state["slurm_mem"] = mem
                 if cfg.data.mode in {"goal_description", "prompts_only", "domain_knowledge"}:
