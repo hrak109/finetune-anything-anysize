@@ -5,6 +5,7 @@ import gc
 import inspect
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import time
 from typing import Any
@@ -110,6 +111,7 @@ def run_sft_training(
     output_dir: Path,
 ) -> dict[str, Any]:
     """Run response-only QLoRA SFT using Unsloth + TRL."""
+    import unsloth  # noqa: F401  # Must be imported before trl/transformers for Unsloth patches
     from datasets import load_dataset
     from trl import SFTConfig, SFTTrainer
     from unsloth.chat_templates import train_on_responses_only
@@ -177,7 +179,12 @@ def run_sft_training(
             instruction_part=model_spec.instruction_part,
             response_part=model_spec.response_part,
         )
-        if train_cfg.train_final_turn_only and trainer.train_dataset is not None:
+        if (
+            train_cfg.train_final_turn_only
+            and trainer.train_dataset is not None
+            and "input_ids" in trainer.train_dataset.column_names
+            and "labels" in trainer.train_dataset.column_names
+        ):
             resp_ids = txt_tok.encode(model_spec.response_part, add_special_tokens=False)
             if resp_ids:
                 trainer.train_dataset = trainer.train_dataset.map(
@@ -207,8 +214,12 @@ def run_dpo_training(
     output_dir: Path,
 ) -> dict[str, Any]:
     """Run DPO preference alignment anchored to the SFT LoRA adapter."""
+    import unsloth  # noqa: F401  # Must be imported before trl/transformers for Unsloth patches
     from datasets import load_dataset
     from trl import DPOConfig, DPOTrainer
+    from unsloth import PatchDPOTrainer
+
+    PatchDPOTrainer()
 
     t0 = time.perf_counter()
     model = tokenizer = trainer = None
@@ -286,10 +297,19 @@ def export_to_gguf(
                 )
             finally:
                 os.chdir(orig_cwd)
+            # Collect any .gguf files Unsloth may have placed in cwd (tmp_s) or a sibling *_gguf folder
+            for candidate_dir in (Path(tmp_s), out_dir.parent / f"{out_dir.name}_gguf"):
+                if candidate_dir.exists() and candidate_dir.is_dir():
+                    for gf in candidate_dir.glob("*.gguf"):
+                        dest = out_dir / gf.name
+                        if not dest.exists():
+                            shutil.move(str(gf), str(dest))
     finally:
         _release_torch_vram(model, tokenizer)
 
     gguf_files = sorted(out_dir.glob("*.gguf"))
+    if not gguf_files:
+        raise RuntimeError(f"GGUF export produced no .gguf files in {out_dir}")
     for q in quant_list:
         match = [f for f in gguf_files if q in f.name.lower()]
         chosen = match[0] if match else (gguf_files[0] if gguf_files else None)
