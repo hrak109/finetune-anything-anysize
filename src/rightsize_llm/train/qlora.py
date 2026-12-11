@@ -284,6 +284,7 @@ def export_to_gguf(
 
     model = tokenizer = None
     exported: dict[str, str] = {}
+    unsloth_modelfile_text: str | None = None
     try:
         model, tokenizer, _ = load_trainable_model(model_spec, train_cfg, adapter_dir=str(adapter_dir))
         with tempfile.TemporaryDirectory(prefix="rightsize_gguf_", dir=str(out_dir.resolve())) as tmp_s:
@@ -291,19 +292,24 @@ def export_to_gguf(
             try:
                 os.chdir(tmp_s)
                 model.save_pretrained_gguf(
-                    str(out_dir.resolve()),
+                    "export",
                     tokenizer,
                     quantization_method=quant_list if len(quant_list) > 1 else primary_quant,
                 )
             finally:
                 os.chdir(orig_cwd)
-            # Collect any .gguf files Unsloth may have placed in cwd (tmp_s) or a sibling *_gguf folder
+            # Recursively collect any .gguf files and Unsloth's Modelfile (which carries the chat TEMPLATE)
             for candidate_dir in (Path(tmp_s), out_dir.parent / f"{out_dir.name}_gguf"):
                 if candidate_dir.exists() and candidate_dir.is_dir():
-                    for gf in candidate_dir.glob("*.gguf"):
+                    for gf in candidate_dir.rglob("*.gguf"):
                         dest = out_dir / gf.name
                         if not dest.exists():
                             shutil.move(str(gf), str(dest))
+                    if unsloth_modelfile_text is None:
+                        for mf_src in candidate_dir.rglob("Modelfile"):
+                            if mf_src.is_file():
+                                unsloth_modelfile_text = mf_src.read_text(encoding="utf-8", errors="replace")
+                                break
     finally:
         _release_torch_vram(model, tokenizer)
 
@@ -315,7 +321,23 @@ def export_to_gguf(
         chosen = match[0] if match else (gguf_files[0] if gguf_files else None)
         if chosen:
             exported[q] = str(chosen)
-            mf = f"FROM ./{chosen.name}\nPARAMETER temperature 0.7\nPARAMETER num_ctx 8192\n"
+            if unsloth_modelfile_text:
+                # Preserve Unsloth's model-specific TEMPLATE & stop tokens, pointing FROM at the rescued GGUF
+                mf_lines = []
+                replaced_from = False
+                for line in unsloth_modelfile_text.splitlines():
+                    if line.strip().upper().startswith("FROM "):
+                        mf_lines.append(f"FROM ./{chosen.name}")
+                        replaced_from = True
+                    else:
+                        mf_lines.append(line)
+                if not replaced_from:
+                    mf_lines.insert(0, f"FROM ./{chosen.name}")
+                if not any("num_ctx" in ln.lower() for ln in mf_lines):
+                    mf_lines.append("PARAMETER num_ctx 8192")
+                mf = "\n".join(mf_lines) + "\n"
+            else:
+                mf = f"FROM ./{chosen.name}\nPARAMETER temperature 0.7\nPARAMETER num_ctx 8192\n"
             (out_dir / f"Modelfile.{q}").write_text(mf, encoding="utf-8")
             if q == primary_quant:
                 (out_dir / "Modelfile").write_text(mf, encoding="utf-8")
