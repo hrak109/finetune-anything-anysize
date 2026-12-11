@@ -182,3 +182,18 @@ def test_universal_gate1_checks_and_toggleability():
     assert relaxed.validate_deterministic("Hello <|im_end|>", plain).ok is True
     assert relaxed.validate_deterministic(loop_txt, plain).ok is True
     assert relaxed.validate_deterministic("Done, no json here!", json_sample).ok is True
+
+
+def test_gate2_messages_include_system_instructions_and_benchmark_tolerance():
+    from rightsize_llm.eval.validators import build_gate2_messages
+
+    sample = TaskSample(
+        prompt="Had a banana",
+        answer="Logged banana (105 kcal).",
+        category="calorie",
+        system_prompt="Role: cal_tracker | Tone: casual | Lang: English",
+    )
+    msgs = build_gate2_messages(sample, "Sure thing! Banana is ~100 kcal.", "Verify accuracy and tone.")
+    assert "benchmark" in msgs[0]["content"].lower()
+    assert "paraphrases" in msgs[0]["content"].lower()
+    assert "System Instructions:\nRole: cal_tracker | Tone: casual | Lang: English" in msgs[1]["content"]

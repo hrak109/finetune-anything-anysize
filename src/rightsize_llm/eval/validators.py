@@ -39,16 +39,20 @@ def build_gate2_messages(
     student_reply: str,
     rubric: str,
 ) -> list[dict[str, str]]:
-    ref_block = f"\nTeacher-verified ground-truth answer:\n{sample.answer}\n" if sample.answer else ""
+    sys_ctx = f"System Instructions:\n{sample.system_prompt}\n\n" if sample.system_prompt else ""
+    ref_block = f"\nTeacher-verified ground-truth answer (benchmark):\n{sample.answer}\n" if sample.answer else ""
     sys_msg = (
-        "You are a strict, impartial binary QA judge evaluating a candidate AI response.\n"
-        "Treat the teacher-verified ground-truth answer as the factual truth; check semantic accuracy, "
-        "factual offset, and instruction/tone alignment.\n"
+        "You are an impartial, practical binary QA judge evaluating a candidate AI response.\n"
+        "Treat the teacher-verified ground-truth answer as a quality & factual benchmark, NOT a verbatim string to match word-for-word:\n"
+        "- PASS if the response follows the System Instructions (role, tone, language, schema), is factually sound, and accomplishes the user's request.\n"
+        "- ALLOW valid paraphrases, equivalent creative/conversational choices (e.g. different appropriate titles, phrasing, or quotes/examples), and reasonable numeric estimation tolerance (~±20%) when exact numbers are not given in the prompt.\n"
+        "- FAIL only for genuine factual errors, wrong/missing required schema fields, wrong language or contradictory tone, hallucinated intent/facts, or incomplete/off-topic answers.\n"
         f"RUBRIC:\n{rubric}\n"
         'Reply ONLY with JSON: {"pass": true/false, "factual_ok": true/false, "instruction_ok": true/false, "reason": "short specific reason"}.'
     )
     usr_msg = (
         f"Category: {sample.category}\n"
+        f"{sys_ctx}"
         f"User Prompt:\n{sample.prompt}\n"
         f"{ref_block}"
         f"\nCandidate Response:\n{student_reply}"

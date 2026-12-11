@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import gc
 import inspect
+import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import time
 from typing import Any
@@ -412,3 +415,48 @@ def export_to_gguf(
         "weights_gb": weights_gb,
         "wall_sec": round(time.perf_counter() - t0, 2),
     }
+
+
+def run_in_subprocess(action: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Execute SFT, DPO, or GGUF export in an isolated child process so the OS reclaims 100% of host RAM & VRAM on exit."""
+    with tempfile.TemporaryDirectory(prefix=f"rightsize_{action}_") as tmp_dir:
+        req_path = Path(tmp_dir) / "request.json"
+        res_path = Path(tmp_dir) / "result.json"
+        req_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, "-m", "rightsize_llm.train.qlora", action, str(req_path), str(res_path)],
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"Training worker '{action}' exited with code {proc.returncode}")
+        if not res_path.exists():
+            raise RuntimeError(f"Training worker '{action}' finished without writing result JSON")
+        return json.loads(res_path.read_text(encoding="utf-8"))
+
+
+def _cli_worker_main() -> None:
+    action, req_file, res_file = sys.argv[1], sys.argv[2], sys.argv[3]
+    payload = json.loads(Path(req_file).read_text(encoding="utf-8"))
+    spec = ModelSpec(**payload["model_spec"])
+    train_cfg = TrainingConfig(**payload["train_cfg"])
+    if action == "sft":
+        res = run_sft_training(spec, train_cfg, Path(payload["train_jsonl"]), Path(payload["out_dir"]))
+    elif action == "dpo":
+        res = run_dpo_training(
+            spec, train_cfg, Path(payload["dpo_jsonl"]), Path(payload["base_adapter"]), Path(payload["out_dir"])
+        )
+    elif action == "export":
+        res = export_to_gguf(
+            spec,
+            train_cfg,
+            Path(payload["adapter_dir"]),
+            Path(payload["out_dir"]),
+            quants=payload.get("quants"),
+        )
+    else:
+        raise ValueError(f"Unknown worker action: {action}")
+    Path(res_file).write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    _cli_worker_main()

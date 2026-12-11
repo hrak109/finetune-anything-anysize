@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import time
 from typing import Any, Callable, Protocol
 
 from rightsize_llm.config import ExperimentConfig, expand_path
@@ -20,7 +21,7 @@ from rightsize_llm.reporting.report import render_leaderboard_md, render_researc
 from rightsize_llm.reporting.stats import bootstrap_ci, latency_summary, mcnemar_test
 from rightsize_llm.router.onnx_router import format_router_input, train_and_export_router
 from rightsize_llm.task import TaskSample, TaskSpec, load_task_spec
-from rightsize_llm.train.qlora import export_to_gguf, run_dpo_training, run_sft_training
+from rightsize_llm.train.qlora import run_in_subprocess
 
 
 @dataclass
@@ -116,15 +117,40 @@ class LocalQLoRABackend:
         return True, p95, "ok"
 
     def train_sft(self, spec: ModelSpec, train_jsonl: Path, out_dir: Path) -> Path:
-        res = run_sft_training(spec, self.config.training, train_jsonl, out_dir)
+        res = run_in_subprocess(
+            "sft",
+            {
+                "model_spec": asdict(spec),
+                "train_cfg": self.config.training.model_dump(mode="json"),
+                "train_jsonl": str(train_jsonl),
+                "out_dir": str(out_dir),
+            },
+        )
         return Path(res["adapter_dir"])
 
     def train_dpo(self, spec: ModelSpec, dpo_jsonl: Path, base_adapter: Path, out_dir: Path) -> Path:
-        res = run_dpo_training(spec, self.config.training, dpo_jsonl, base_adapter, out_dir)
+        res = run_in_subprocess(
+            "dpo",
+            {
+                "model_spec": asdict(spec),
+                "train_cfg": self.config.training.model_dump(mode="json"),
+                "dpo_jsonl": str(dpo_jsonl),
+                "base_adapter": str(base_adapter),
+                "out_dir": str(out_dir),
+            },
+        )
         return Path(res["adapter_dir"])
 
     def export_student(self, spec: ModelSpec, adapter_dir: Path, out_dir: Path, tag: str) -> tuple[str, float]:
-        res = export_to_gguf(spec, self.config.training, adapter_dir, out_dir)
+        res = run_in_subprocess(
+            "export",
+            {
+                "model_spec": asdict(spec),
+                "train_cfg": self.config.training.model_dump(mode="json"),
+                "adapter_dir": str(adapter_dir),
+                "out_dir": str(out_dir),
+            },
+        )
         if self.config.student_inference.provider == "ollama":
             scratch_bin = Path(os.environ.get("SCRATCH", str(Path.home() / "scratch"))) / "ollama" / "bin" / "ollama"
             local_bin = Path.home() / ".local" / "ollama" / "bin" / "ollama"
@@ -195,9 +221,10 @@ class AdaptiveSizingEngine:
                 idx, reply, lat_ms = fut.result()
                 replies_by_idx[idx] = (reply, lat_ms)
 
-        # Free student VRAM before loading Gate-2 judge to prevent thrashing/OOM
+        # Free student VRAM and give Ollama a moment to reclaim GPU before loading Gate-2 judge
         if self.config.validation.semantic_judge and hasattr(self.backend, "client") and isinstance(getattr(self.backend, "client"), LLMClient):
             getattr(self.backend, "client").unload_model(served_tag)
+            time.sleep(1.0)
 
         # Phase 2: Grade all replies (Gate 1 deterministic + optional Gate 2 judge)
         def _grade_one(idx: int, row: dict) -> tuple[int, dict[str, Any]]:
@@ -254,12 +281,22 @@ class AdaptiveSizingEngine:
         cat_map: dict[str, list[bool]] = defaultdict(list)
         err_counter: Counter[str] = Counter()
         fails: list[dict[str, Any]] = []
+        judge_err_count = 0
         for r in ordered:
             cat_map[r["category"]].append(bool(r["passed"]))
             if not r["passed"]:
                 for e in r["errors"]:
-                    err_counter[e.split(":")[0]] += 1
+                    err_k = e.split(":")[0]
+                    err_counter[err_k] += 1
+                    if err_k == "judge_error":
+                        judge_err_count += 1
                 fails.append(r)
+
+        if ordered and judge_err_count > (len(ordered) * 0.5):
+            self.progress(
+                f"[WARN] Gate-2 judge failed on {judge_err_count}/{len(ordered)} eval rows for {served_tag} "
+                "(Ollama HTTP 500 / timeout) — pass rate reflects judge outage, not model quality."
+            )
 
         by_cat = {
             k: {
