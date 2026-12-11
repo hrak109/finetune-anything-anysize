@@ -27,6 +27,27 @@ def _release_torch_vram(*objs: Any) -> None:
         pass
 
 
+def _build_trl_config(cfg_cls: Any, kwargs: dict[str, Any]) -> Any:
+    """Construct SFTConfig / DPOConfig safely across TRL & transformers versions."""
+    params = inspect.signature(cfg_cls.__init__).parameters
+    accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    filtered = dict(kwargs)
+
+    # transformers>=5 / trl>=0.15 removed warmup_ratio in favor of warmup_steps
+    if "warmup_ratio" in filtered and "warmup_ratio" not in params and not accepts_var_kw:
+        filtered.pop("warmup_ratio")
+        if "warmup_steps" in params and "warmup_steps" not in filtered:
+            filtered["warmup_steps"] = 10
+
+    # Older TRL used max_seq_length instead of max_length
+    if "max_length" in filtered and "max_length" not in params and "max_seq_length" in params:
+        filtered["max_seq_length"] = filtered.pop("max_length")
+
+    if not accepts_var_kw:
+        filtered = {k: v for k, v in filtered.items() if k in params}
+    return cfg_cls(**filtered)
+
+
 def mask_to_final_response_only(
     input_ids: list[int],
     labels: list[int],
@@ -131,20 +152,23 @@ def run_sft_training(
         trainer = SFTTrainer(
             model=model,
             train_dataset=ds,
-            args=SFTConfig(
-                output_dir=str(output_dir),
-                num_train_epochs=train_cfg.sft_epochs,
-                per_device_train_batch_size=train_cfg.sft_batch_size,
-                gradient_accumulation_steps=train_cfg.sft_grad_accum,
-                learning_rate=train_cfg.sft_lr,
-                lr_scheduler_type="cosine",
-                warmup_ratio=0.05,
-                bf16=True,
-                logging_steps=10,
-                save_strategy="epoch",
-                seed=train_cfg.seed,
-                dataset_text_field="text",
-                max_length=train_cfg.max_seq_length,
+            args=_build_trl_config(
+                SFTConfig,
+                {
+                    "output_dir": str(output_dir),
+                    "num_train_epochs": train_cfg.sft_epochs,
+                    "per_device_train_batch_size": train_cfg.sft_batch_size,
+                    "gradient_accumulation_steps": train_cfg.sft_grad_accum,
+                    "learning_rate": train_cfg.sft_lr,
+                    "lr_scheduler_type": "cosine",
+                    "warmup_ratio": 0.05,
+                    "bf16": True,
+                    "logging_steps": 10,
+                    "save_strategy": "epoch",
+                    "seed": train_cfg.seed,
+                    "dataset_text_field": "text",
+                    "max_length": train_cfg.max_seq_length,
+                },
             ),
             **{tok_kw: txt_tok},
         )
@@ -199,21 +223,24 @@ def run_dpo_training(
             model=model,
             ref_model=None,
             train_dataset=ds,
-            args=DPOConfig(
-                output_dir=str(output_dir),
-                beta=train_cfg.dpo_beta,
-                num_train_epochs=train_cfg.dpo_epochs,
-                per_device_train_batch_size=train_cfg.dpo_batch_size,
-                gradient_accumulation_steps=train_cfg.dpo_grad_accum,
-                learning_rate=train_cfg.dpo_lr,
-                lr_scheduler_type="cosine",
-                warmup_ratio=0.1,
-                bf16=True,
-                logging_steps=5,
-                save_strategy="epoch",
-                seed=train_cfg.seed,
-                max_length=train_cfg.max_seq_length,
-                max_prompt_length=train_cfg.max_seq_length // 2,
+            args=_build_trl_config(
+                DPOConfig,
+                {
+                    "output_dir": str(output_dir),
+                    "beta": train_cfg.dpo_beta,
+                    "num_train_epochs": train_cfg.dpo_epochs,
+                    "per_device_train_batch_size": train_cfg.dpo_batch_size,
+                    "gradient_accumulation_steps": train_cfg.dpo_grad_accum,
+                    "learning_rate": train_cfg.dpo_lr,
+                    "lr_scheduler_type": "cosine",
+                    "warmup_ratio": 0.1,
+                    "bf16": True,
+                    "logging_steps": 5,
+                    "save_strategy": "epoch",
+                    "seed": train_cfg.seed,
+                    "max_length": train_cfg.max_seq_length,
+                    "max_prompt_length": train_cfg.max_seq_length // 2,
+                },
             ),
             **{tok_kw: txt_tok},
         )
